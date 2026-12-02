@@ -10,6 +10,19 @@ Mercury Converter is a powerful, native Android application designed to download
 It uses **yt-dlp** (Nightly builds) and **FFmpeg** to bypass modern YouTube restrictions (HTTP 403 / PO Token errors) and ensure high-quality audio extraction.
 
 ---
+
+##  Download & Installation:
+
+You can download the latest APK from the Releases page:
+
+[**Download Latest APK (v1.3.2)**](https://github.com/TC-Mercury/MP3_Converter_for_Android/releases/download/v1.3.2/MercuryConverter_v_1_3_2.apk)
+
+1.  Download `MercuryConverter.apk`.
+2.  Allow installation from unknown sources.
+3.  Enjoy your music!
+   
+---
+
 ## Screenshots
 
 <p align="center">A side-by-side comparison of the new centered UI across themes and core states.</p>
@@ -77,18 +90,6 @@ It uses **yt-dlp** (Nightly builds) and **FFmpeg** to bypass modern YouTube rest
 * **Multi-Language:** Full support for **English** 🇺🇸 and **Turkish** 🇹🇷 (Auto-detects system language).
 * **Easy Access:** Saves files directly to the public `Downloads/MercuryFile` directory.
 * **Auto-Update:** Checks and updates the internal yt-dlp engine on launch to keep up with YouTube changes.
-
----
-
-##  Download & Installation:
-
-You can download the latest APK from the Releases page:
-
-[**Download Latest APK (v1.3.2)**](https://github.com/TC-Mercury/MP3_Converter_for_Android/releases/download/v1.3.2/MercuryConverter_v_1_3_2.apk)
-
-1.  Download `MercuryConverter.apk`.
-2.  Allow installation from unknown sources.
-3.  Enjoy your music!
 
 ---
 
