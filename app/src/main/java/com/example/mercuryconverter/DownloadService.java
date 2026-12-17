@@ -27,21 +27,22 @@ public class DownloadService extends Service {
 
     private static final String TAG = "DownloadService";
     public static final String EXTRA_URL = "extra_url";
+    private static final long NOTIF_UPDATE_INTERVAL_MS = 500L;
 
     private final IBinder binder = new LocalBinder();
     private ExecutorService executor;
     private NotificationCompat.Builder notifBuilder;
     private NotificationManager notificationManager;
     private File mercuryDir;
-    private PowerManager.WakeLock wakeLock;
     private PendingIntent pendingIntent;
+    private long lastNotifUpdateTime = 0L;
 
     public interface ProgressListener {
         void onProgress(int progress, String status);
         void onCompleted(String title, String path);
         void onError(String error);
     }
-    private ProgressListener listener;
+    private volatile ProgressListener listener;
 
     public class LocalBinder extends Binder {
         DownloadService getService() { return DownloadService.this; }
@@ -66,8 +67,6 @@ public class DownloadService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        String url = intent.getStringExtra(EXTRA_URL);
-
         Intent notifIntent = new Intent(this, MainActivity.class);
         notifIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         pendingIntent = PendingIntent.getActivity(
@@ -82,18 +81,35 @@ public class DownloadService extends Service {
                 .setOngoing(true)
                 .setContentIntent(pendingIntent);
 
+        // Android 1O+ requires startForeground() immediately after startForegroundService()
         startForeground(NotificationHelper.NOTIFICATION_ID, notifBuilder.build());
+
+        String url = (intent != null) ? intent.getStringExtra(EXTRA_URL) : null;
+        if (url == null || url.isEmpty()) {
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE);
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+
         executor.execute(() -> runDownload(url));
         return START_NOT_STICKY;
     }
 
     private void runDownload(String url) {
         PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
-        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "MercuryConverter:DownloadWakeLock");
-        wakeLock.acquire(30 * 60 * 1000L);
+        PowerManager.WakeLock wakeLock = null;
+        if (pm != null) {
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "MercuryConverter:DownloadWakeLock");
+            wakeLock.acquire(30 * 60 * 1000L);
+        }
         try {
             ensureMercuryDir();
             DownloadStateHolder.isDownloading = true;
+            DownloadStateHolder.lastProgress = 0;
+            DownloadStateHolder.lastStatus = getString(R.string.notif_preparing);
+            DownloadStateHolder.pendingResult = null;
+            lastNotifUpdateTime = 0L;
+
             com.yausername.youtubedl_android.mapper.VideoInfo streamInfo = YoutubeDL.getInstance().getInfo(url);
             String videoTitle = streamInfo.getTitle() != null ? streamInfo.getTitle() : getString(R.string.unknown_song);
 
@@ -113,11 +129,8 @@ public class DownloadService extends Service {
             request.addOption("--audio-quality", "0");
             request.addOption("--embed-metadata");
             request.addOption("--embed-thumbnail");
-            request.addOption("--add-metadata");
-            request.addOption("--recode-video", "mp3");
             request.addOption("--metadata-from-title", "%(artist)s - %(title)s");
             request.addOption("-o", mercuryDir.getAbsolutePath() + "/%(artist)s - %(title)s.%(ext)s");
-            request.addOption("--extractor-args", "youtube:player_client=android");
             request.addOption("--force-ipv4");
             request.addOption("--no-playlist");
             request.addOption("--format", "bestaudio/best");
@@ -130,12 +143,17 @@ public class DownloadService extends Service {
                 updateNotification(prog, line);
                 DownloadStateHolder.lastProgress = prog;
                 DownloadStateHolder.lastStatus = line;
-                if (listener != null) listener.onProgress(prog, line);
+                ProgressListener currentListener = listener;
+                if (currentListener != null) currentListener.onProgress(prog, line);
                 return null;
             });
 
             DataBase db = new DataBase(this);
-            db.addDownload(videoTitle, url, mercuryDir.getAbsolutePath());
+            try {
+                db.addDownload(videoTitle, url, mercuryDir.getAbsolutePath());
+            } finally {
+                db.close();
+            }
 
             MediaScannerConnection.scanFile(
                     getApplicationContext(),
@@ -143,15 +161,22 @@ public class DownloadService extends Service {
                     null,
                     (path, uri) -> Log.i(TAG, "Media Scan completed: " + path));
 
-            showCompletedNotification(videoTitle);
+            DownloadStateHolder.isDownloading = false;
             DownloadStateHolder.pendingResult = "completed";
-            if (listener != null) listener.onCompleted(videoTitle, mercuryDir.getAbsolutePath());
+            showCompletedNotification(videoTitle);
+
+            ProgressListener currentListener = listener;
+            if (currentListener != null) currentListener.onCompleted(videoTitle, mercuryDir.getAbsolutePath());
 
         } catch (Exception e) {
             Log.e(TAG, "Download error", e);
-            DownloadStateHolder.pendingResult = "error:" + e.getMessage();
-            showErrorNotification(e.getMessage());
-            if (listener != null) listener.onError(e.getMessage());
+            String errorMsg = e.getMessage() != null ? e.getMessage() : getString(R.string.error_unknown);
+            DownloadStateHolder.isDownloading = false;
+            DownloadStateHolder.pendingResult = "error:" + errorMsg;
+            showErrorNotification(errorMsg);
+
+            ProgressListener currentListener = listener;
+            if (currentListener != null) currentListener.onError(errorMsg);
         } finally {
             if (wakeLock != null && wakeLock.isHeld()) {
                 wakeLock.release();
@@ -162,6 +187,11 @@ public class DownloadService extends Service {
     }
 
     private void updateNotification(int progress, String status) {
+        // Throttle notification updates to prevent Android rate-limiting
+        long now = System.currentTimeMillis();
+        if (progress < 100 && (now - lastNotifUpdateTime) < NOTIF_UPDATE_INTERVAL_MS) return;
+        lastNotifUpdateTime = now;
+
         notifBuilder.setProgress(100, progress, false);
         notifBuilder.setContentText(status);
         notificationManager.notify(NotificationHelper.NOTIFICATION_ID, notifBuilder.build());
@@ -202,6 +232,7 @@ public class DownloadService extends Service {
     @Override
     public void onDestroy() {
         super.onDestroy();
+        listener = null;
         executor.shutdownNow();
     }
 }

@@ -19,21 +19,18 @@ import androidx.annotation.NonNull;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
-import android.media.MediaScannerConnection;
 
 import com.yausername.ffmpeg.FFmpeg;
 import com.yausername.youtubedl_android.YoutubeDL;
-import com.yausername.youtubedl_android.YoutubeDLRequest;
 import com.yausername.youtubedl_android.YoutubeDLException;
-import com.yausername.youtubedl_android.DownloadProgressCallback;
 
 import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
 /*
- * This is the primary entry point of the application.
- * It handles User Interface interactions, permission requests,
- * and the core logic for downloading and converting YouTube videos to MP3.
+- This is the primary entry point of the application.
+- It handles User Interface interactions, permission requests,
+- and the core logic for downloading and converting YouTube videos to MP3.
  */
 
 public class MainActivity extends AppCompatActivity {
@@ -75,22 +72,31 @@ public class MainActivity extends AppCompatActivity {
                         editTextLink.setText("");
                         Toast.makeText(MainActivity.this, getString(R.string.msg_saved_to) + " Download/MercuryFile", Toast.LENGTH_LONG).show();
                         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                        DownloadStateHolder.pendingResult = null;
                     });
                 }
                 @Override
                 public void onError(String error) {
                     runOnUiThread(() -> {
                         progressBar.setVisibility(ProgressBar.GONE);
-                        tvStatus.setText(getString(R.string.error_prefix) + error);
+                        if (error != null && error.contains("ffmpeg")) {
+                            tvStatus.setText(R.string.error_conversion_failed);
+                            Toast.makeText(MainActivity.this, getString(R.string.error_ffmpeg_not_found), Toast.LENGTH_LONG).show();
+                        } else {
+                            tvStatus.setText(getString(R.string.error_prefix) + error);
+                        }
                         btnDownload.setEnabled(true);
                         editTextLink.setEnabled(true);
                         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                        DownloadStateHolder.pendingResult = null;
                     });
                 }
             });
+            syncUiWithServiceState();
         }
         @Override
         public void onServiceDisconnected(ComponentName name) {
+            downloadService = null;
             isBound = false;
         }
     };
@@ -99,39 +105,37 @@ public class MainActivity extends AppCompatActivity {
     protected void onStart() {
         super.onStart();
         syncUiWithServiceState();
-        Intent serviceIntent = new Intent(this, DownloadService.class);
-        bindService(serviceIntent, connection, Context.BIND_ABOVE_CLIENT);
+        if (DownloadStateHolder.isDownloading && !isBound) {
+            Intent serviceIntent = new Intent(this, DownloadService.class);
+            bindService(serviceIntent, connection, Context.BIND_ABOVE_CLIENT);
+        }
     }
 
     @Override
     protected void onStop() {
         super.onStop();
         if (isBound) {
+            // Detach listener to avoid leaking Activity reference
+            if (downloadService != null) downloadService.setProgressListener(null);
             unbindService(connection);
+            downloadService = null;
             isBound = false;
         }
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        if (db != null) db.close();
     }
 
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-
-        String action = intent.getAction();
-        String type = intent.getType();
-
-        if (Intent.ACTION_SEND.equals(action) && type != null) {
-            if ("text/plain".equals(type)) {
-                String sharedText = intent.getStringExtra(Intent.EXTRA_TEXT);
-                if (sharedText != null) {
-                    String extractedUrl = extractUrl(sharedText);
-                    if (extractedUrl != null) {
-                        editTextLink.setText(extractedUrl);
-                    }
-                }
-            }
-        }
+        handleShareIntent(intent);
     }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -144,24 +148,16 @@ public class MainActivity extends AppCompatActivity {
         progressBar = findViewById(R.id.progressBar);
         tvStatus = findViewById(R.id.tvStatus);
 
-        Intent intent = getIntent();
-        String action = intent.getAction();
-        String type = intent.getType();
+        handleShareIntent(getIntent());
 
-        if (Intent.ACTION_SEND.equals(action) && type != null) {
-            if ("text/plain".equals(type)) {
-                String sharedText = intent.getStringExtra(Intent.EXTRA_TEXT);
-                if (sharedText != null) {
-                    String extractedUrl = extractUrl(sharedText);
-                    if (extractedUrl != null) {
-                        editTextLink.setText(extractedUrl);
-                    }
-                }
-            }
+        if (!DownloadStateHolder.isEngineUpdated && !DownloadStateHolder.isDownloading) {
+            btnDownload.setEnabled(false);
+            btnDownload.setText(R.string.msg_checking_updates);
+        } else {
+            btnDownload.setEnabled(!DownloadStateHolder.isDownloading);
+            btnDownload.setText(R.string.action_download);
         }
 
-        btnDownload.setEnabled(false);
-        btnDownload.setText(R.string.msg_checking_updates);
         Button btnOpenHistory = findViewById(R.id.btnOpenHistory);
         btnOpenHistory.setOnClickListener(v -> {
             showBottomSheetHistory();
@@ -176,6 +172,21 @@ public class MainActivity extends AppCompatActivity {
             tvStatus.setText(R.string.init_error);
         }
         btnDownload.setOnClickListener(v -> startDownload());
+        UpdateChecker.checkForUpdate(this);
+    }
+
+    private void handleShareIntent(Intent intent) {
+        if (intent == null) return;
+        String action = intent.getAction();
+        String type = intent.getType();
+
+        if (Intent.ACTION_SEND.equals(action) && "text/plain".equals(type)) {
+            String sharedText = intent.getStringExtra(Intent.EXTRA_TEXT);
+            if (sharedText != null) {
+                String extractedUrl = extractUrl(sharedText);
+                if (extractedUrl != null) editTextLink.setText(extractedUrl);
+            }
+        }
     }
 
     private void syncUiWithServiceState() {
@@ -208,11 +219,10 @@ public class MainActivity extends AppCompatActivity {
         String urlRegex = "(https?://[-a-zA-Z0-9+&@#/%?=~_|!:,.;]*[-a-zA-Z0-9+&@#/%=~_|])";
         java.util.regex.Pattern pattern = java.util.regex.Pattern.compile(urlRegex);
         java.util.regex.Matcher matcher = pattern.matcher(text);
-        if (matcher.find()) {
-            return matcher.group();
-        }
+        if (matcher.find()) return matcher.group();
         return null;
     }
+
     private void showBottomSheetHistory() {
         com.google.android.material.bottomsheet.BottomSheetDialog bottomSheetDialog =
                 new com.google.android.material.bottomsheet.BottomSheetDialog(MainActivity.this);
@@ -235,13 +245,16 @@ public class MainActivity extends AppCompatActivity {
             }
         });
         recyclerView.setAdapter(adapter);
+        // Close cursor when sheet closes to prevent SQLite leak
+        bottomSheetDialog.setOnDismissListener(dialog -> {
+            if (cursor != null && !cursor.isClosed()) cursor.close();
+        });
         bottomSheetDialog.show();
     }
 
-
     /*
-     * Initializes the underlying YoutubeDL and FFmpeg libraries.
-     * It also triggers the update process to ensure the latest yt-dlp engine is used.
+- Initializes the underlying YoutubeDL and FFmpeg libraries.
+- It also triggers the update process to ensure the latest yt-dlp engine is used.
      */
     private void initLibrary() {
         try {
@@ -255,18 +268,21 @@ public class MainActivity extends AppCompatActivity {
             if (ffmpegFile.exists()) {
                 Log.d(TAG, "FFmpeg found: " + ffmpegFile.getAbsolutePath());
             }
-            // Start engine update
-            updateYoutubeDL();
+            // Start engine update only once per process and never during an active download
+            if (!DownloadStateHolder.isEngineUpdated && !DownloadStateHolder.isDownloading) {
+                updateYoutubeDL();
+            }
 
         } catch (YoutubeDLException e) {
             Log.e(TAG, "Initialization Error", e);
             Toast.makeText(this, getString(R.string.library_init_failed), Toast.LENGTH_LONG).show();
         }
     }
+
     /*
-     * Checks for necessary storage permissions based on Android version.
-     * - Android 13+: READ_MEDIA_AUDIO
-     * - Android 10-12: READ/WRITE_EXTERNAL_STORAGE
+- Checks for necessary storage permissions based on Android version.
+- - Android 13+: READ_MEDIA_AUDIO
+- - Android 10-12: READ/WRITE_EXTERNAL_STORAGE
      */
     private void checkPermissions() {
         List<String> listPermissionsNeeded = new ArrayList<>();
@@ -299,29 +315,27 @@ public class MainActivity extends AppCompatActivity {
             prepareDirectories();
         }
     }
+
     @Override
     public void onRequestPermissionsResult(int requestCode, @NonNull String[] permissions, @NonNull int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        if (requestCode == PERMISSION_REQUEST_CODE) {
-            prepareDirectories();
-        }
+        if (requestCode == PERMISSION_REQUEST_CODE) prepareDirectories();
     }
 
-     // Sets up the target directory for downloads.
+    // Sets up the target directory for downloads.
     private void prepareDirectories() {
         mercuryDir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "MercuryFile");
-        if (!mercuryDir.exists()) {
-            mercuryDir.mkdirs();
+        if (!mercuryDir.exists()) mercuryDir.mkdirs();
+
+        if (DownloadStateHolder.isEngineUpdated && !DownloadStateHolder.isDownloading) {
+            tvStatus.setText(R.string.status_ready);
         }
-        tvStatus.setText(R.string.status_ready);
-        // Trigger update check again to be safe
-        updateYoutubeDL();
     }
 
     /*
-     * Updates the internal yt-dlp binary to the latest version.
-     * IMPORTANT: Used {@code UpdateChannel._NIGHTLY} because the STABLE version
-     * was often outdated against YouTube's anti-bot measures.
+- Updates the internal yt-dlp binary to the latest version.
+- IMPORTANT: Used {@code UpdateChannel._NIGHTLY} because the STABLE version
+- was often outdated against YouTube's anti-bot measures.
      */
     private void updateYoutubeDL() {
         runOnUiThread(() -> {
@@ -332,32 +346,31 @@ public class MainActivity extends AppCompatActivity {
         new Thread(() -> {
             try {
                 YoutubeDL.getInstance().updateYoutubeDL(getApplicationContext(), YoutubeDL.UpdateChannel._NIGHTLY);
+                DownloadStateHolder.isEngineUpdated = true;
                 runOnUiThread(() -> {
-                    tvStatus.setText(R.string.msg_engine_updated);
+                    if (isFinishing() || isDestroyed()) return;
+                    if (!DownloadStateHolder.isDownloading) {
+                        tvStatus.setText(R.string.msg_engine_updated);
+                        btnDownload.setEnabled(true);
+                        btnDownload.setText(R.string.action_download);
+                    }
                     Toast.makeText(MainActivity.this, getString(R.string.msg_engine_updated), Toast.LENGTH_LONG).show();
-                    btnDownload.setEnabled(true);
-                    btnDownload.setText(R.string.action_download);
                 });
             } catch (Exception e) {
                 Log.e(TAG, "Update Error: " + e.getMessage());
                 e.printStackTrace();
                 final String errorMsg = e.getMessage();
                 runOnUiThread(() -> {
-                    tvStatus.setText(R.string.msg_update_failed);
+                    if (isFinishing() || isDestroyed()) return;
+                    if (!DownloadStateHolder.isDownloading) {
+                        tvStatus.setText(R.string.msg_update_failed);
+                        btnDownload.setEnabled(true);
+                        btnDownload.setText(R.string.action_download);
+                    }
                     Toast.makeText(MainActivity.this, getString(R.string.msg_update_failed) + ": " + errorMsg, Toast.LENGTH_LONG).show();
-                    btnDownload.setEnabled(true);
-                    btnDownload.setText(R.string.action_download);
                 });
             }
         }).start();
-    }
-    private void ensureMercuryDir() {
-        if (mercuryDir == null) {
-            mercuryDir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "MercuryFile");
-        }
-        if (!mercuryDir.exists()) {
-            mercuryDir.mkdirs();
-        }
     }
 
     //Executes the download and conversion process.
@@ -374,6 +387,7 @@ public class MainActivity extends AppCompatActivity {
         }
 
         progressBar.setVisibility(ProgressBar.VISIBLE);
+        progressBar.setProgress(0);
         tvStatus.setText(R.string.status_downloading);
         btnDownload.setEnabled(false);
         editTextLink.setEnabled(false);
@@ -381,7 +395,7 @@ public class MainActivity extends AppCompatActivity {
         Intent serviceIntent = new Intent(this, DownloadService.class);
         serviceIntent.putExtra(DownloadService.EXTRA_URL, url);
         ContextCompat.startForegroundService(this, serviceIntent);
-        bindService(serviceIntent, connection, Context.BIND_AUTO_CREATE);
+        if (!isBound) bindService(serviceIntent, connection, Context.BIND_AUTO_CREATE);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     }
 }

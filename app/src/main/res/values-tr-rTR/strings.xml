@@ -35,4 +35,9 @@
     <string name="notif_failed_title">İndirme başarısız</string>
     <string name="error_unknown">Bilinmeyen hata</string>
     <string name="unknown_song">Bilinmeyen Şarkı</string>
+
+    <string name="update_available_title">Güncelleme Mevcut</string>
+    <string name="update_available_message">Yeni bir sürüm (%1$s) yayınlandı. İndirmek ister misiniz?</string>
+    <string name="action_update">Güncelle</string>
+    <string name="action_later">Sonra</string>
 </resources>

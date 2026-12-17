@@ -36,4 +36,9 @@
     <string name="notif_failed_title">Download Failed</string>
     <string name="error_unknown">Unknown error</string>
     <string name="unknown_song">Unknown Song</string>
+
+    <string name="update_available_title">Update Available</string>
+    <string name="update_available_message">A new version (%1$s) is available. Would you like to download it?</string>
+    <string name="action_update">Update</string>
+    <string name="action_later">Later</string>
 </resources>
